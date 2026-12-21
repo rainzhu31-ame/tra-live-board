@@ -184,8 +184,91 @@ async function getBoard(station) {
   return payload;
 }
 
+// ===== 台北捷運（TDX Metro LiveBoard, TRTC）=====
+// 金鑰由站長本人在 Cloudflare 後台以 Secret 綁定（TDX_CLIENT_ID /
+// TDX_CLIENT_SECRET），不進 repo、不進前端。整份看板快取 25 秒，
+// 一次 TDX 呼叫服務所有站，省額度（免費約 4,500 次/月）。
+let tdxToken = null; // { value, expiresAt }
+let metroCache = null; // { at, entries }
+
+async function getTdxToken(env) {
+  if (tdxToken && Date.now() < tdxToken.expiresAt - 60_000) return tdxToken.value;
+  const resp = await fetch(
+    "https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: env.TDX_CLIENT_ID,
+        client_secret: env.TDX_CLIENT_SECRET,
+      }),
+    });
+  if (!resp.ok) throw new Error("tdx token " + resp.status);
+  const data = await resp.json();
+  tdxToken = { value: data.access_token, expiresAt: Date.now() + (data.expires_in || 86400) * 1000 };
+  return tdxToken.value;
+}
+
+async function getMetroEntries(env) {
+  if (metroCache && Date.now() - metroCache.at < 25_000) return metroCache.entries;
+  const token = await getTdxToken(env);
+  const resp = await fetch(
+    "https://tdx.transportdata.tw/api/basic/v2/Rail/Metro/LiveBoard/TRTC?$format=JSON",
+    { headers: { Authorization: "Bearer " + token, "Accept-Encoding": "gzip" } });
+  if (!resp.ok) throw new Error("tdx liveboard " + resp.status);
+  const entries = await resp.json();
+  metroCache = { at: Date.now(), entries: Array.isArray(entries) ? entries : [] };
+  return metroCache.entries;
+}
+
+function normalizeMetro(raw) {
+  return (raw || "").trim().replace(/\s+/g, "").replace(/臺/g, "台");
+}
+
+async function getMetroBoard(env, station) {
+  if (!env.TDX_CLIENT_ID || !env.TDX_CLIENT_SECRET) {
+    return { station, mode: "setup", trains: [], dataUpdatedAt: null,
+             notice: "捷運資料尚未設定完成。" };
+  }
+  const entries = await getMetroEntries(env);
+  const mine = entries.filter((e) => normalizeMetro(e.StationName?.Zh_tw || "") === station);
+  const trains = mine.map((e) => ({
+    line: e.LineName?.Zh_tw || e.LineID || "",
+    destination: e.DestinationStationName?.Zh_tw || "",
+    headSign: e.TripHeadSign || "",
+    estimateMinutes: typeof e.EstimateTime === "number" ? e.EstimateTime : null,
+  })).sort((a, b) => (a.estimateMinutes ?? 99999) - (b.estimateMinutes ?? 99999));
+  const updated = mine[0]?.SrcUpdateTime || mine[0]?.UpdateTime || entries[0]?.SrcUpdateTime || null;
+  return {
+    station, mode: trains.length ? "live" : "none", trains, dataUpdatedAt: updated,
+    notice: trains.length ? null
+      : `目前「${station}」沒有即將到站的捷運列車（北捷即時資料只顯示即將進站的車，班距短，稍等一下就有）。`,
+  };
+}
+
+let metroStationsCache = null; // { at, lines }
+async function getMetroStations(env) {
+  if (metroStationsCache && Date.now() - metroStationsCache.at < 6 * 3600_000)
+    return metroStationsCache.lines;
+  const token = await getTdxToken(env);
+  const resp = await fetch(
+    "https://tdx.transportdata.tw/api/basic/v2/Rail/Metro/StationOfLine/TRTC?$format=JSON",
+    { headers: { Authorization: "Bearer " + token, "Accept-Encoding": "gzip" } });
+  if (!resp.ok) throw new Error("tdx stations " + resp.status);
+  const data = await resp.json();
+  const lines = (Array.isArray(data) ? data : []).map((l) => ({
+    line: l.LineName?.Zh_tw || ({ BL: "板南線", BR: "文湖線", G: "松山新店線", O: "中和新蘆線", R: "淡水信義線" })[l.LineID] || l.LineID || "",
+    stations: (l.Stations || []).slice()
+      .sort((a, b) => (a.Sequence || 0) - (b.Sequence || 0))
+      .map((st) => st.StationName?.Zh_tw || "").filter(Boolean),
+  })).filter((l) => l.stations.length);
+  metroStationsCache = { at: Date.now(), lines };
+  return lines;
+}
+
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
@@ -205,6 +288,29 @@ export default {
         });
       }
     }
-    return json(request, { ok: true, service: "tra-live-board-api", usage: "/api/board?station=鳳鳴" });
+    if (url.pathname === "/api/metro/stations") {
+      if (!env.TDX_CLIENT_ID || !env.TDX_CLIENT_SECRET)
+        return json(request, { lines: [], notice: "捷運資料尚未設定完成。" });
+      try {
+        return json(request, { lines: await getMetroStations(env) });
+      } catch {
+        return json(request, { lines: [], notice: "捷運站清單暫時無法取得。" });
+      }
+    }
+    if (url.pathname === "/api/metro") {
+      const station = normalizeMetro(url.searchParams.get("station") || "");
+      if (!station || station.length > 12) {
+        return json(request, { error: "請提供捷運站名稱，例如 ?station=市政府" }, 400);
+      }
+      try {
+        return json(request, await getMetroBoard(env, station));
+      } catch (err) {
+        return json(request, {
+          station, mode: "busy", trains: [], dataUpdatedAt: null,
+          notice: "捷運即時資料暫時無法取得，稍後會自動重試。",
+        });
+      }
+    }
+    return json(request, { ok: true, service: "tra-live-board-api", usage: "/api/board?station=鳳鳴 或 /api/metro?station=市政府" });
   },
 };

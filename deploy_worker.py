@@ -79,7 +79,8 @@ def main():
 
     with open(WORKER_JS, encoding="utf-8") as f:
         code = f.read()
-    metadata = {"main_module": "worker.js", "compatibility_date": "2025-01-01", "bindings": []}
+    metadata = {"main_module": "worker.js", "compatibility_date": "2025-01-01",
+                "keep_bindings": ["secret_text", "plain_text"]}
     body, ctype = multipart([
         ("metadata", None, "application/json", json.dumps(metadata)),
         ("worker.js", "worker.js", "application/javascript+module", code),

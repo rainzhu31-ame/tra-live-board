@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Cache-Control" content="no-cache">
-<title>台鐵即時看板</title>
+<title>台鐵・捷運即時看板</title>
 <meta name="description" content="輸入車站，看台鐵下一班車還有幾分鐘到，含即時誤點。">
 <style>
   :root { color-scheme: dark; --bg:#101418; --card:#1a2129; --line:#2b3542; --text:#eef3f8; --muted:#9fb0c0; --accent:#ffb020; --good:#37d67a; --bad:#ff5d5d; }
@@ -65,7 +65,11 @@
 </head>
 <body>
 <main>
-  <h1>台鐵即時看板<span class="sub">下一班車還有幾分鐘到（含即時誤點）</span></h1>
+  <h1>台鐵・捷運即時看板<span class="sub">下一班車還有幾分鐘到（含即時誤點）</span></h1>
+  <div class="dirbar" role="group" aria-label="交通工具切換" id="modebar">
+    <button type="button" data-mode="tra">🚆 台鐵</button>
+    <button type="button" data-mode="metro">🚇 台北捷運</button>
+  </div>
 
   <!-- 最愛車站：每次打開都置頂；存在你自己的瀏覽器，每個人不同 -->
   <section aria-label="最愛車站">
@@ -90,7 +94,7 @@
       <div class="station" id="stationName">—</div>
       <button id="pinBtn" type="button">☆ 加入最愛</button>
     </div>
-    <div class="dirbar" role="group" aria-label="方向篩選">
+    <div class="dirbar" role="group" aria-label="方向篩選" id="dirbar">
       <button type="button" data-dir="all">全部</button>
       <button type="button" data-dir="north">⬆ 往北</button>
       <button type="button" data-dir="south">⬇ 往南</button>
@@ -102,7 +106,7 @@
 
   <section aria-label="全部車站">
     <details>
-      <summary>全部車站（241 站，依路線）</summary>
+      <summary id="allSummary">全部車站（241 站，依路線）</summary>
       <div id="allStations"></div>
     </details>
   </section>
@@ -189,11 +193,12 @@ function trainDirection(station, destination, trainNo) {
 }
 
 const $ = (id) => document.getElementById(id);
+let currentMode = localStorage.getItem("tra-mode") === "metro" ? "metro" : "tra";
 const store = {
-  get favorites() { try { return JSON.parse(localStorage.getItem("tra-favorites") || "[]"); } catch { return []; } },
-  set favorites(v) { localStorage.setItem("tra-favorites", JSON.stringify(v)); },
-  get last() { return localStorage.getItem("tra-last-station") || ""; },
-  set last(v) { localStorage.setItem("tra-last-station", v); },
+  get favorites() { try { return JSON.parse(localStorage.getItem(currentMode + "-favorites") || "[]"); } catch { return []; } },
+  set favorites(v) { localStorage.setItem(currentMode + "-favorites", JSON.stringify(v)); },
+  get last() { return localStorage.getItem(currentMode + "-last-station") || ""; },
+  set last(v) { localStorage.setItem(currentMode + "-last-station", v); },
   get direction() { return localStorage.getItem("tra-direction") || "south"; }, // 預設南下，之後記住最後一次選擇
   set direction(v) { localStorage.setItem("tra-direction", v); },
 };
@@ -201,6 +206,27 @@ const store = {
 let currentStation = "";
 let lastPayload = null;
 let refreshTimer = null;
+
+const METRO_HOT = ["台北車站", "市政府", "西門", "忠孝復興", "南京復興", "象山", "淡水", "板橋", "中山", "大安"];
+let metroLines = null; // [{line, stations}]
+let metroStationLine = new Map();
+async function loadMetroStations() {
+  if (metroLines) return metroLines;
+  try {
+    const resp = await fetch(API_BASE + "/api/metro/stations");
+    const data = await resp.json();
+    metroLines = data.lines || [];
+  } catch { metroLines = []; }
+  metroStationLine = new Map();
+  for (const l of metroLines) for (const n of l.stations)
+    if (!metroStationLine.has(n)) metroStationLine.set(n, l.line);
+  return metroLines;
+}
+function normalizeMetro(raw) {
+  let s = (raw || "").trim().replace(/\s+/g, "").replace(/臺/g, "台");
+  if (s === "台北車") s = "台北車站";
+  return s;
+}
 
 function normalize(raw) {
   let s = (raw || "").trim().replace(/\s+/g, "").replace(/台/g, "臺");
@@ -260,7 +286,30 @@ $("pinBtn").onclick = () => {
   renderFavorites(); renderPin();
 };
 
+function renderMetroBoard() {
+  const board = $("board"), notice = $("notice"), updated = $("updated");
+  if (!lastPayload) return;
+  notice.innerHTML = lastPayload.notice ? '<div class="notice">' + lastPayload.notice + "</div>" : "";
+  if (!lastPayload.trains.length) {
+    board.innerHTML = '<p class="empty-fav">目前沒有即將到站的列車。</p>';
+  } else {
+    const ageMin = lastPayload.fetchedAt ? (Date.now() - lastPayload.fetchedAt) / 60000 : 0;
+    board.innerHTML = lastPayload.trains.map((t) => {
+      const remain = t.estimateMinutes === null ? null : t.estimateMinutes - ageMin;
+      const big = remain === null ? "—" : remain <= 0.5 ? "進站中" : Math.ceil(remain) + " 分鐘";
+      const small = remain !== null && remain > 0.5 ? "後到站" : "請準備上車";
+      return '<div class="train"><div class="eta"><div class="big">' + big + '</div><div class="small">' + small + "</div></div>" +
+        '<div class="info"><div class="title">' + t.line + " → " + t.destination + "</div>" +
+        '<div class="meta"><span class="seg">' + (t.headSign || ("往" + t.destination)) + "</span></div></div></div>";
+    }).join("");
+  }
+  updated.textContent =
+    (lastPayload.dataUpdatedAt ? "資料更新：" + lastPayload.dataUpdatedAt + "　" : "") +
+    "每 20 秒自動更新";
+}
+
 function renderBoard() {
+  if (currentMode === "metro") return renderMetroBoard();
   const board = $("board"), notice = $("notice"), updated = $("updated");
   if (!lastPayload) return;
   notice.innerHTML = lastPayload.notice ? '<div class="notice">' + lastPayload.notice + "</div>" : "";
@@ -298,8 +347,9 @@ function renderBoard() {
 async function fetchBoard() {
   const station = currentStation;
   try {
-    const resp = await fetch(API_BASE + "/api/board?station=" + encodeURIComponent(station));
+    const resp = await fetch(API_BASE + (currentMode === "metro" ? "/api/metro?station=" : "/api/board?station=") + encodeURIComponent(station));
     const payload = await resp.json();
+    payload.fetchedAt = Date.now();
     if (station !== currentStation) return; // 已切站，丟棄舊站結果
     lastPayload = payload;
   } catch {
@@ -311,10 +361,10 @@ async function fetchBoard() {
 }
 
 function selectStation(name) {
-  currentStation = normalize(name);
+  currentStation = currentMode === "metro" ? normalizeMetro(name) : normalize(name);
   lastPayload = null; // 切站先清舊看板，避免倒數重繪把上一站班次畫回來
   store.last = currentStation;
-  $("stationName").textContent = currentStation + "站";
+  $("stationName").textContent = currentMode === "metro" ? currentStation : currentStation + "站";
   $("search").value = "";
   $("suggest").style.display = "none";
   renderFavorites(); renderPin();
@@ -322,7 +372,7 @@ function selectStation(name) {
   $("notice").innerHTML = "";
   fetchBoard();
   clearInterval(refreshTimer);
-  refreshTimer = setInterval(fetchBoard, 30_000);
+  refreshTimer = setInterval(fetchBoard, currentMode === "metro" ? 20_000 : 30_000);
 }
 
 // 方向篩選按鈕（選擇會記住，下次打開沿用）
@@ -336,22 +386,40 @@ document.querySelectorAll(".dirbar button").forEach((b) => {
 renderDirBar();
 
 // 搜尋自動完成（站名或路線名都可以）
-$("search").addEventListener("input", (e) => {
-  const q = normalize(e.target.value);
+$("search").addEventListener("input", async (e) => {
   const box = $("suggest");
-  if (!q) { box.style.display = "none"; return; }
-  const hits = ALL_STATIONS.filter((s) => s.includes(q) || stationLine.get(s).includes(q)).slice(0, 12);
+  let hits, lineOf;
+  if (currentMode === "metro") {
+    const q = normalizeMetro(e.target.value);
+    if (!q) { box.style.display = "none"; return; }
+    await loadMetroStations();
+    hits = [...metroStationLine.keys()].filter((s) => s.includes(q) || metroStationLine.get(s).includes(q)).slice(0, 12);
+    lineOf = (n) => metroStationLine.get(n);
+  } else {
+    const q = normalize(e.target.value);
+    if (!q) { box.style.display = "none"; return; }
+    hits = ALL_STATIONS.filter((s) => s.includes(q) || stationLine.get(s).includes(q)).slice(0, 12);
+    lineOf = (n) => stationLine.get(n);
+  }
   box.innerHTML = "";
   for (const name of hits) {
     const b = document.createElement("button");
-    b.innerHTML = "<span>" + name + '</span><span class="line-name">' + stationLine.get(name) + "</span>";
+    b.innerHTML = "<span>" + name + '</span><span class="line-name">' + lineOf(name) + "</span>";
     b.onclick = () => selectStation(name);
     box.appendChild(b);
   }
   box.style.display = hits.length ? "block" : "none";
 });
-$("search").addEventListener("keydown", (e) => {
+$("search").addEventListener("keydown", async (e) => {
   if (e.key !== "Enter") return;
+  if (currentMode === "metro") {
+    const q = normalizeMetro(e.target.value);
+    await loadMetroStations();
+    const names = [...metroStationLine.keys()];
+    const exact = names.find((s) => s === q) || names.find((s) => s.includes(q));
+    if (exact) selectStation(exact);
+    return;
+  }
   const q = normalize(e.target.value);
   const exact = ALL_STATIONS.find((s) => s === q) || ALL_STATIONS.find((s) => s.includes(q));
   if (exact) selectStation(exact);
@@ -360,33 +428,70 @@ document.addEventListener("click", (e) => {
   if (!e.target.closest(".searchwrap")) $("suggest").style.display = "none";
 });
 
-// 熱門站 + 全部車站清單
-for (const name of HOT) {
-  const chip = document.createElement("button");
-  chip.className = "chip"; chip.textContent = name;
-  chip.onclick = () => selectStation(name);
-  $("hot").appendChild(chip);
-}
-for (const [line, names] of Object.entries(LINES)) {
-  const group = document.createElement("div");
-  group.className = "line-group";
-  group.innerHTML = '<p class="label">' + line + '</p><div class="chips"></div>';
-  const chips = group.querySelector(".chips");
-  for (const name of names.split(" ")) {
+// 熱門站 + 全部車站清單（依模式）
+async function renderHotAndAll() {
+  const hot = $("hot"), all = $("allStations");
+  hot.innerHTML = ""; all.innerHTML = "";
+  const addChip = (parent, name) => {
     const chip = document.createElement("button");
     chip.className = "chip"; chip.textContent = name;
     chip.onclick = () => selectStation(name);
-    chips.appendChild(chip);
+    parent.appendChild(chip);
+  };
+  if (currentMode === "metro") {
+    for (const name of METRO_HOT) addChip(hot, name);
+    $("allSummary").textContent = "全部捷運站（依路線）";
+    $("search").placeholder = "輸入捷運站名稱，例如：市政府、西門、象山";
+    const lines = await loadMetroStations();
+    if (currentMode !== "metro") return;
+    for (const l of lines) {
+      const group = document.createElement("div");
+      group.className = "line-group";
+      group.innerHTML = '<p class="label">' + l.line + '</p><div class="chips"></div>';
+      const chips = group.querySelector(".chips");
+      for (const name of l.stations) addChip(chips, name);
+      all.appendChild(group);
+    }
+  } else {
+    for (const name of HOT) addChip(hot, name);
+    $("allSummary").textContent = "全部車站（241 站，依路線）";
+    $("search").placeholder = "輸入車站名稱，例如：鳳鳴、台北、十分";
+    for (const [line, names] of Object.entries(LINES)) {
+      const group = document.createElement("div");
+      group.className = "line-group";
+      group.innerHTML = '<p class="label">' + line + '</p><div class="chips"></div>';
+      const chips = group.querySelector(".chips");
+      for (const name of names.split(" ")) addChip(chips, name);
+      all.appendChild(group);
+    }
   }
-  $("allStations").appendChild(group);
 }
+
+// 台鐵／捷運切換（記住最後選擇；最愛與上次車站分開記）
+function renderModeBar() {
+  document.querySelectorAll("#modebar button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.mode === currentMode));
+  $("dirbar").style.display = currentMode === "metro" ? "none" : "";
+}
+document.querySelectorAll("#modebar button").forEach((b) => {
+  b.onclick = () => {
+    if (b.dataset.mode === currentMode) return;
+    currentMode = b.dataset.mode;
+    localStorage.setItem("tra-mode", currentMode);
+    lastPayload = null;
+    renderModeBar(); renderHotAndAll(); renderFavorites();
+    selectStation(store.favorites[0] || store.last || (currentMode === "metro" ? "台北車站" : "松山"));
+  };
+});
 
 // 每秒更新倒數顯示
 setInterval(() => { if (lastPayload && lastPayload.trains.length) renderBoard(); }, 1000);
 
-// 打開時：最愛置頂並停在第一個最愛站，否則上次看的站，再否則松山
+// 打開時：最愛置頂並停在第一個最愛站，否則上次看的站
+renderModeBar();
+renderHotAndAll();
 renderFavorites();
-selectStation(store.favorites[0] || store.last || "松山");
+selectStation(store.favorites[0] || store.last || (currentMode === "metro" ? "台北車站" : "松山"));
 </script>
 </body>
 </html>
