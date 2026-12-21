@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>台鐵即時看板</title>
+<meta name="description" content="輸入車站，看台鐵下一班車還有幾分鐘到，含即時誤點。">
+<style>
+  :root { color-scheme: dark; --bg:#101418; --card:#1a2129; --line:#2b3542; --text:#eef3f8; --muted:#9fb0c0; --accent:#ffb020; --good:#37d67a; --bad:#ff5d5d; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif; }
+  main { max-width:640px; margin:0 auto; padding:14px 14px 40px; }
+  h1 { font-size:22px; margin:6px 0 12px; }
+  h1 .sub { display:block; font-size:13px; color:var(--muted); font-weight:400; margin-top:2px; }
+  section { margin-bottom:14px; }
+  .label { font-size:13px; color:var(--muted); margin:0 0 6px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chip { display:inline-flex; align-items:center; gap:6px; background:var(--card); border:1px solid var(--line); color:var(--text);
+          border-radius:999px; padding:8px 12px; font-size:15px; cursor:pointer; }
+  .chip.active { border-color:var(--accent); color:var(--accent); }
+  .chip .x { color:var(--muted); font-size:13px; padding:0 2px; }
+  .empty-fav { color:var(--muted); font-size:14px; }
+  .searchwrap { position:relative; }
+  input[type=search] { width:100%; font-size:17px; padding:12px 14px; border-radius:12px; border:1px solid var(--line);
+                       background:var(--card); color:var(--text); }
+  #suggest { position:absolute; left:0; right:0; top:calc(100% + 6px); background:var(--card); border:1px solid var(--line);
+             border-radius:12px; overflow:hidden; z-index:10; display:none; max-height:320px; overflow-y:auto; }
+  #suggest button { display:flex; justify-content:space-between; width:100%; text-align:left; background:none; border:0;
+                    color:var(--text); font-size:16px; padding:11px 14px; cursor:pointer; }
+  #suggest button:hover, #suggest button:focus { background:#232d39; }
+  #suggest .line-name { color:var(--muted); font-size:13px; }
+  .board-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:4px 0 10px; }
+  .board-head .station { font-size:26px; font-weight:700; }
+  #pinBtn { background:var(--card); border:1px solid var(--line); color:var(--text); border-radius:999px;
+            padding:8px 14px; font-size:15px; cursor:pointer; white-space:nowrap; }
+  #pinBtn.pinned { border-color:var(--accent); color:var(--accent); }
+  .notice { background:#2a2113; border:1px solid #5a4718; color:#ffd88a; border-radius:12px; padding:10px 14px; font-size:14px; margin-bottom:10px; }
+  .train { display:flex; align-items:center; gap:12px; background:var(--card); border:1px solid var(--line);
+           border-radius:14px; padding:12px 14px; margin-bottom:10px; }
+  .train .eta { min-width:92px; text-align:center; }
+  .train .eta .big { font-size:24px; font-weight:800; color:var(--accent); line-height:1.15; }
+  .train .eta .small { font-size:12px; color:var(--muted); }
+  .train .info { flex:1; min-width:0; }
+  .train .title { font-size:17px; font-weight:700; }
+  .train .meta { font-size:14px; color:var(--muted); margin-top:2px; }
+  .pill { display:inline-block; border-radius:999px; padding:2px 9px; font-size:13px; font-weight:700; }
+  .pill.good { background:#123524; color:var(--good); }
+  .pill.bad { background:#3d1717; color:var(--bad); }
+  .pill.unknown { background:#2b3542; color:var(--muted); }
+  .updated { color:var(--muted); font-size:13px; margin-top:4px; }
+  details { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:10px 14px; }
+  summary { cursor:pointer; font-size:16px; font-weight:700; padding:4px 0; }
+  .line-group { margin:12px 0; }
+  .line-group .label { font-weight:700; color:var(--text); }
+  footer { color:var(--muted); font-size:13px; margin-top:18px; line-height:1.6; }
+</style>
+</head>
+<body>
+<main>
+  <h1>台鐵即時看板<span class="sub">下一班車還有幾分鐘到（含即時誤點）</span></h1>
+
+  <!-- 最愛車站：每次打開都置頂；存在你自己的瀏覽器，每個人不同 -->
+  <section aria-label="最愛車站">
+    <p class="label">★ 最愛車站</p>
+    <div class="chips" id="favorites"></div>
+  </section>
+
+  <section aria-label="搜尋車站">
+    <div class="searchwrap">
+      <input id="search" type="search" placeholder="輸入車站名稱，例如：鳳鳴、台北、十分" autocomplete="off">
+      <div id="suggest"></div>
+    </div>
+  </section>
+
+  <section aria-label="熱門車站">
+    <p class="label">熱門車站</p>
+    <div class="chips" id="hot"></div>
+  </section>
+
+  <section aria-label="即時看板">
+    <div class="board-head">
+      <div class="station" id="stationName">—</div>
+      <button id="pinBtn" type="button">☆ 加入最愛</button>
+    </div>
+    <div id="notice"></div>
+    <div id="board"><p class="empty-fav">載入中…</p></div>
+    <p class="updated" id="updated"></p>
+  </section>
+
+  <section aria-label="全部車站">
+    <details>
+      <summary>全部車站（241 站，依路線）</summary>
+      <div id="allStations"></div>
+    </details>
+  </section>
+
+  <footer>
+    資料介接「交通部TDX平臺」，經公開免費服務取得，約每 30 秒更新；共用額度忙碌時可能暫時只有表定時間。
+    最愛車站只存在你這台裝置的瀏覽器裡，不會上傳。實際搭車請以車站現場公告為準。
+  </footer>
+</main>
+
+<script>
+// ===== 後端代理 API（Cloudflare Worker）=====
+const API_BASE = "https://tra-live-board-api.rainzhu.workers.dev";
+
+// 全台 241 個營運中台鐵站（依路線；不含號誌站與無定期客運的舊山線）
+// 來源：維基百科「臺灣軌道運輸車站列表」（2026-12-19 版）
+const LINES = {
+  "縱貫線北段": "基隆 三坑 八堵 七堵 百福 五堵 汐止 汐科 南港 松山 臺北 萬華 板橋 浮洲 樹林 南樹林 山佳 鶯歌 鳳鳴 桃園 內壢 中壢 平鎮 埔心 楊梅 富岡 新富 北湖 湖口 新豐 竹北 北新竹 新竹 三姓橋 香山 崎頂 竹南",
+  "臺中線": "竹南 造橋 豐富 苗栗 南勢 銅鑼 三義 泰安 后里 豐原 栗林 潭子 頭家厝 松竹 太原 精武 臺中 五權 大慶 烏日 新烏日 成功 彰化",
+  "海岸線": "竹南 談文 大山 後龍 龍港 白沙屯 新埔 通霄 苑裡 日南 大甲 臺中港 清水 沙鹿 龍井 大肚 追分 彰化",
+  "成追線": "成功 追分",
+  "縱貫線南段": "彰化 花壇 大村 員林 永靖 社頭 田中 二水 林內 石榴 斗六 斗南 石龜 大林 民雄 嘉北 嘉義 水上 南靖 後壁 新營 柳營 林鳳營 隆田 拔林 善化 南科 新市 永康 大橋 臺南 保安 仁德 中洲 大湖 路竹 岡山 橋頭 楠梓 新左營 左營 內惟 美術館 鼓山 三塊厝 高雄",
+  "屏東線": "高雄 民族 科工館 正義 鳳山 後庄 九曲堂 六塊厝 屏東 歸來 麟洛 西勢 竹田 潮州 崁頂 南州 鎮安 林邊 佳冬 東海 枋寮",
+  "宜蘭線": "八堵 暖暖 四腳亭 瑞芳 猴硐 三貂嶺 牡丹 雙溪 貢寮 福隆 石城 大里 大溪 龜山 外澳 頭城 頂埔 礁溪 四城 宜蘭 二結 中里 羅東 冬山 新馬 蘇澳新站 蘇澳",
+  "北迴線": "蘇澳新站 永樂 東澳 南澳 武塔 漢本 和平 和仁 崇德 新城 景美 北埔 花蓮",
+  "臺東線": "花蓮 吉安 志學 平和 壽豐 豐田 林榮新光 南平 鳳林 萬榮 光復 大富 富源 瑞穗 三民 玉里 東里 東竹 富里 池上 海端 關山 瑞和 瑞源 鹿野 山里 臺東",
+  "南迴線": "枋寮 加祿 內獅 枋山 大武 瀧溪 金崙 太麻里 知本 康樂 臺東",
+  "深澳線": "瑞芳 海科館 八斗子",
+  "平溪線": "三貂嶺 大華 十分 望古 嶺腳 平溪 菁桐",
+  "內灣線": "新竹 北新竹 千甲 新莊 竹中 上員 榮華 竹東 橫山 九讚頭 合興 富貴 內灣",
+  "六家線": "竹中 六家",
+  "集集線": "二水 源泉 濁水 龍泉 集集 水裡 車埕",
+  "沙崙線": "中洲 長榮大學 沙崙"
+};
+const HOT = ["臺北","松山","板橋","鳳鳴","桃園","中壢","新竹","臺中","彰化","嘉義","臺南","高雄","屏東","宜蘭","花蓮","臺東"];
+
+const stationLine = new Map();
+for (const [line, names] of Object.entries(LINES))
+  for (const name of names.split(" "))
+    if (!stationLine.has(name)) stationLine.set(name, line);
+const ALL_STATIONS = [...stationLine.keys()];
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get favorites() { try { return JSON.parse(localStorage.getItem("tra-favorites") || "[]"); } catch { return []; } },
+  set favorites(v) { localStorage.setItem("tra-favorites", JSON.stringify(v)); },
+  get last() { return localStorage.getItem("tra-last-station") || ""; },
+  set last(v) { localStorage.setItem("tra-last-station", v); },
+};
+
+let currentStation = "";
+let lastPayload = null;
+let refreshTimer = null;
+
+function normalize(raw) {
+  let s = (raw || "").trim().replace(/\s+/g, "").replace(/台/g, "臺");
+  if (s.endsWith("站") && s !== "蘇澳新站") s = s.slice(0, -1);
+  if (s === "蘇澳新") s = "蘇澳新站";
+  return s;
+}
+
+function taipeiNowMinutes() {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Taipei", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).formatToParts(new Date());
+  const get = (t) => Number(parts.find((p) => p.type === t).value);
+  return get("hour") * 60 + get("minute") + get("second") / 60;
+}
+
+function etaText(hhmm) {
+  const [h, m] = hhmm.split(":").map(Number);
+  let diff = h * 60 + m - taipeiNowMinutes();
+  if (diff < -120) diff += 1440; // 跨午夜班次
+  if (diff <= -1) return { big: "已到站", small: "或剛離站" };
+  if (diff < 1) return { big: "即將到站", small: "請準備上車" };
+  return { big: Math.ceil(diff) + " 分鐘", small: "後到站" };
+}
+
+function renderFavorites() {
+  const favs = store.favorites;
+  const box = $("favorites");
+  box.innerHTML = "";
+  if (!favs.length) {
+    box.innerHTML = '<span class="empty-fav">還沒有最愛站 — 查到你的站後按「加入最愛」，之後每次打開都在最上面。</span>';
+    return;
+  }
+  for (const name of favs) {
+    const chip = document.createElement("button");
+    chip.className = "chip" + (name === currentStation ? " active" : "");
+    chip.innerHTML = "★ " + name + ' <span class="x" title="移除最愛">✕</span>';
+    chip.onclick = (e) => {
+      if (e.target.classList.contains("x")) {
+        store.favorites = store.favorites.filter((f) => f !== name);
+        renderFavorites(); renderPin();
+      } else selectStation(name);
+    };
+    box.appendChild(chip);
+  }
+}
+
+function renderPin() {
+  const pinned = store.favorites.includes(currentStation);
+  $("pinBtn").textContent = pinned ? "★ 已在最愛" : "☆ 加入最愛";
+  $("pinBtn").classList.toggle("pinned", pinned);
+}
+$("pinBtn").onclick = () => {
+  if (!currentStation) return;
+  const favs = store.favorites;
+  store.favorites = favs.includes(currentStation)
+    ? favs.filter((f) => f !== currentStation)
+    : [...favs, currentStation];
+  renderFavorites(); renderPin();
+};
+
+function renderBoard() {
+  const board = $("board"), notice = $("notice"), updated = $("updated");
+  if (!lastPayload) return;
+  notice.innerHTML = lastPayload.notice ? '<div class="notice">' + lastPayload.notice + "</div>" : "";
+  if (!lastPayload.trains.length) {
+    board.innerHTML = '<p class="empty-fav">目前沒有可顯示的班次。</p>';
+  } else {
+    board.innerHTML = lastPayload.trains.map((t) => {
+      const eta = etaText(t.estimatedArrival);
+      const pill = t.delayMinutes === null
+        ? '<span class="pill unknown">誤點未知</span>'
+        : t.delayMinutes > 0
+          ? '<span class="pill bad">誤點 ' + t.delayMinutes + ' 分</span>'
+          : '<span class="pill good">準點</span>';
+      return '<div class="train"><div class="eta"><div class="big">' + eta.big + '</div><div class="small">' + eta.small + "</div></div>" +
+        '<div class="info"><div class="title">' + t.trainNo + " 次 " + t.type + " → " + t.destination + "</div>" +
+        '<div class="meta">表定到站 ' + t.scheduledArrival + "／離站 " + t.scheduledDeparture +
+        (t.delayMinutes > 0 ? "，預計 " + t.estimatedArrival + " 到" : "") + " " + pill + "</div></div></div>";
+    }).join("");
+  }
+  updated.textContent =
+    (lastPayload.dataUpdatedAt ? "資料更新：" + lastPayload.dataUpdatedAt + "　" : "") +
+    "每 30 秒自動更新";
+}
+
+async function fetchBoard() {
+  try {
+    const resp = await fetch(API_BASE + "/api/board?station=" + encodeURIComponent(currentStation));
+    lastPayload = await resp.json();
+  } catch {
+    lastPayload = { station: currentStation, mode: "busy", trains: [], dataUpdatedAt: null,
+                    notice: "連不上即時資料，稍後會自動重試。" };
+  }
+  renderBoard();
+}
+
+function selectStation(name) {
+  currentStation = normalize(name);
+  store.last = currentStation;
+  $("stationName").textContent = currentStation + "站";
+  $("search").value = "";
+  $("suggest").style.display = "none";
+  renderFavorites(); renderPin();
+  $("board").innerHTML = '<p class="empty-fav">載入中…</p>';
+  $("notice").innerHTML = "";
+  fetchBoard();
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(fetchBoard, 30_000);
+}
+
+// 搜尋自動完成（站名或路線名都可以）
+$("search").addEventListener("input", (e) => {
+  const q = normalize(e.target.value);
+  const box = $("suggest");
+  if (!q) { box.style.display = "none"; return; }
+  const hits = ALL_STATIONS.filter((s) => s.includes(q) || stationLine.get(s).includes(q)).slice(0, 12);
+  box.innerHTML = "";
+  for (const name of hits) {
+    const b = document.createElement("button");
+    b.innerHTML = "<span>" + name + '</span><span class="line-name">' + stationLine.get(name) + "</span>";
+    b.onclick = () => selectStation(name);
+    box.appendChild(b);
+  }
+  box.style.display = hits.length ? "block" : "none";
+});
+$("search").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const q = normalize(e.target.value);
+  const exact = ALL_STATIONS.find((s) => s === q) || ALL_STATIONS.find((s) => s.includes(q));
+  if (exact) selectStation(exact);
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".searchwrap")) $("suggest").style.display = "none";
+});
+
+// 熱門站 + 全部車站清單
+for (const name of HOT) {
+  const chip = document.createElement("button");
+  chip.className = "chip"; chip.textContent = name;
+  chip.onclick = () => selectStation(name);
+  $("hot").appendChild(chip);
+}
+for (const [line, names] of Object.entries(LINES)) {
+  const group = document.createElement("div");
+  group.className = "line-group";
+  group.innerHTML = '<p class="label">' + line + '</p><div class="chips"></div>';
+  const chips = group.querySelector(".chips");
+  for (const name of names.split(" ")) {
+    const chip = document.createElement("button");
+    chip.className = "chip"; chip.textContent = name;
+    chip.onclick = () => selectStation(name);
+    chips.appendChild(chip);
+  }
+  $("allStations").appendChild(group);
+}
+
+// 每秒更新倒數顯示
+setInterval(() => { if (lastPayload && lastPayload.trains.length) renderBoard(); }, 1000);
+
+// 打開時：最愛置頂並停在第一個最愛站，否則上次看的站，再否則松山
+renderFavorites();
+selectStation(store.favorites[0] || store.last || "松山");
+</script>
+</body>
+</html>
