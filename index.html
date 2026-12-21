@@ -145,37 +145,47 @@ for (const [line, names] of Object.entries(LINES))
     if (!stationLine.has(name)) stationLine.set(name, line);
 const ALL_STATIONS = [...stationLine.keys()];
 
-// 方向判定：給每站一個近似緯度分數（主線依路段錨點內插，支線沿用轉乘站遞減），
-// 終點分數比本站高 = 往北，低 = 往南。東部幹線往臺北方向緯度遞增，同樣成立。
-const northScore = new Map();
+// 方向判定：沿環島主線排站序（基隆→竹南→彰化→高雄→枋寮→臺東→花蓮→蘇澳→八堵），
+// 以終點相對本站的環線方向判定，並對齊月台講法：西線往枋寮=往南、東線往臺北=往北
+// （例如臺北往花蓮走北上月台，算往北；臺東往高雄算往南）。
+const chainPos = new Map();
 {
-  const seg = (line, latA, latB, reverse) => {
+  let pos = 0;
+  const seg = (line, reverse) => {
     let names = LINES[line].split(" ");
     if (reverse) names = [...names].reverse();
-    names.forEach((n, i) => {
-      if (!northScore.has(n))
-        northScore.set(n, latA + (latB - latA) * (names.length === 1 ? 0 : i / (names.length - 1)));
-    });
+    for (const n of names) if (!chainPos.has(n)) chainPos.set(n, pos++);
   };
-  seg("縱貫線北段", 25.13, 24.69);        // 基隆 → 竹南
-  seg("臺中線", 24.69, 24.08);            // 竹南 → 彰化
-  seg("海岸線", 24.69, 24.08);
-  seg("縱貫線南段", 24.08, 22.63);        // 彰化 → 高雄
-  seg("屏東線", 22.63, 22.36);            // 高雄 → 枋寮
-  seg("南迴線", 22.36, 22.75);            // 枋寮 → 臺東
-  seg("臺東線", 22.75, 23.99, true);      // 臺東 → 花蓮
-  seg("北迴線", 23.99, 24.58, true);      // 花蓮 → 蘇澳新站
-  seg("宜蘭線", 24.58, 25.11, true);      // 蘇澳 → 八堵（蘇澳在蘇澳新站南邊，分數略低）
+  seg("縱貫線北段"); seg("臺中線"); seg("縱貫線南段"); seg("屏東線");
+  seg("南迴線"); seg("臺東線", true); seg("北迴線", true); seg("宜蘭線", true);
+  // 海岸線插在竹南與彰化之間
+  const a = chainPos.get("竹南"), b = chainPos.get("彰化");
+  LINES["海岸線"].split(" ").forEach((n, i, arr) => {
+    if (!chainPos.has(n)) chainPos.set(n, a + (b - a) * (i / (arr.length - 1)));
+  });
+  // 支線沿用轉乘站位置加小偏移（往支線尾端視為離開主線方向）
   for (const line of ["深澳線", "平溪線", "內灣線", "六家線", "集集線", "沙崙線", "成追線"]) {
     const names = LINES[line].split(" ");
-    const base = northScore.get(names[0]) ?? 24;
-    names.forEach((n, i) => { if (!northScore.has(n)) northScore.set(n, base - i * 0.02); });
+    const base = chainPos.get(names[0]) ?? 0;
+    names.forEach((n, i) => { if (!chainPos.has(n)) chainPos.set(n, base + i * 0.05); });
   }
 }
-function trainDirection(station, destination) {
-  const a = northScore.get(station), b = northScore.get(normalize(destination));
+const CHAIN_LEN = Math.max(...chainPos.values()) + 3; // 八堵接回基隆的環線長度
+const FANG_LIAO_POS = chainPos.get("枋寮");
+const BRANCH_LINES = new Set(["深澳線", "平溪線", "內灣線", "六家線", "集集線", "沙崙線", "成追線"]);
+function trainDirection(station, destination, trainNo) {
+  const a = chainPos.get(station), b = chainPos.get(normalize(destination));
   if (a === undefined || b === undefined || a === b) return null;
-  return b > a ? "north" : "south";
+  const eastSide = a > FANG_LIAO_POS;
+  // 主線用車次單雙號判定（台鐵慣例：單號順行 基隆→枋寮→花蓮→八堵，雙號逆行），
+  // 與月台方向一致：西線單號南下，東線單號北上（臺北往花蓮走北上月台）。
+  const no = parseInt(trainNo, 10);
+  if (!BRANCH_LINES.has(stationLine.get(station)) && Number.isFinite(no)) {
+    const clockwise = no % 2 === 1;
+    return clockwise !== eastSide ? "south" : "north";
+  }
+  // 支線車次不一定照慣例，改看終點相對位置
+  return (b > a) !== eastSide ? "south" : "north";
 }
 
 const $ = (id) => document.getElementById(id);
@@ -257,7 +267,7 @@ function renderBoard() {
   const dir = store.direction;
   const trains = lastPayload.trains.filter((t) => {
     if (dir === "all") return true;
-    const d = trainDirection(currentStation, t.destination);
+    const d = trainDirection(currentStation, t.destination, t.trainNo);
     return d === null || d === dir;
   });
   if (!trains.length) {
@@ -274,8 +284,8 @@ function renderBoard() {
           : '<span class="pill good">準點</span>';
       return '<div class="train"><div class="eta"><div class="big">' + eta.big + '</div><div class="small">' + eta.small + "</div></div>" +
         '<div class="info"><div class="title">' + t.trainNo + " 次 " + t.type + " → " + t.destination + " " +
-        (trainDirection(currentStation, t.destination) === "north" ? '<span class="dirtag">⬆ 往北</span>'
-         : trainDirection(currentStation, t.destination) === "south" ? '<span class="dirtag">⬇ 往南</span>' : "") + "</div>" +
+        (trainDirection(currentStation, t.destination, t.trainNo) === "north" ? '<span class="dirtag">⬆ 往北</span>'
+         : trainDirection(currentStation, t.destination, t.trainNo) === "south" ? '<span class="dirtag">⬇ 往南</span>' : "") + "</div>" +
         '<div class="meta"><span class="seg">表定到站 ' + t.scheduledArrival + "／離站 " + t.scheduledDeparture + "</span>" +
         (t.delayMinutes > 0 ? ' <span class="seg">預計 ' + t.estimatedArrival + " 到</span>" : "") + " " + pill + "</div></div></div>";
     }).join("");
