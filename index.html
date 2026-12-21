@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-cache">
 <title>台鐵即時看板</title>
 <meta name="description" content="輸入車站，看台鐵下一班車還有幾分鐘到，含即時誤點。">
 <style>
@@ -285,11 +286,15 @@ function renderBoard() {
 }
 
 async function fetchBoard() {
+  const station = currentStation;
   try {
-    const resp = await fetch(API_BASE + "/api/board?station=" + encodeURIComponent(currentStation));
-    lastPayload = await resp.json();
+    const resp = await fetch(API_BASE + "/api/board?station=" + encodeURIComponent(station));
+    const payload = await resp.json();
+    if (station !== currentStation) return; // 已切站，丟棄舊站結果
+    lastPayload = payload;
   } catch {
-    lastPayload = { station: currentStation, mode: "busy", trains: [], dataUpdatedAt: null,
+    if (station !== currentStation) return;
+    lastPayload = { station, mode: "busy", trains: [], dataUpdatedAt: null,
                     notice: "連不上即時資料，稍後會自動重試。" };
   }
   renderBoard();
@@ -297,6 +302,7 @@ async function fetchBoard() {
 
 function selectStation(name) {
   currentStation = normalize(name);
+  lastPayload = null; // 切站先清舊看板，避免倒數重繪把上一站班次畫回來
   store.last = currentStation;
   $("stationName").textContent = currentStation + "站";
   $("search").value = "";
