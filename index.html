@@ -183,7 +183,7 @@ const store = {
   set favorites(v) { localStorage.setItem("tra-favorites", JSON.stringify(v)); },
   get last() { return localStorage.getItem("tra-last-station") || ""; },
   set last(v) { localStorage.setItem("tra-last-station", v); },
-  get direction() { return localStorage.getItem("tra-direction") || "all"; },
+  get direction() { return localStorage.getItem("tra-direction") || "south"; }, // 預設南下，之後記住最後一次選擇
   set direction(v) { localStorage.setItem("tra-direction", v); },
 };
 
