@@ -42,8 +42,9 @@
   .train .eta .small { font-size:12px; color:var(--muted); }
   .train .info { flex:1; min-width:0; }
   .train .title { font-size:17px; font-weight:700; }
-  .train .meta { font-size:14px; color:var(--muted); margin-top:2px; }
-  .pill { display:inline-block; border-radius:999px; padding:2px 9px; font-size:13px; font-weight:700; }
+  .train .meta { font-size:14px; color:var(--muted); margin-top:2px; line-height:1.9; }
+  .train .meta .seg { white-space:nowrap; }
+  .pill { display:inline-block; white-space:nowrap; border-radius:999px; padding:2px 9px; font-size:13px; font-weight:700; }
   .pill.good { background:#123524; color:var(--good); }
   .pill.bad { background:#3d1717; color:var(--bad); }
   .pill.unknown { background:#2b3542; color:var(--muted); }
@@ -218,8 +219,8 @@ function renderBoard() {
           : '<span class="pill good">準點</span>';
       return '<div class="train"><div class="eta"><div class="big">' + eta.big + '</div><div class="small">' + eta.small + "</div></div>" +
         '<div class="info"><div class="title">' + t.trainNo + " 次 " + t.type + " → " + t.destination + "</div>" +
-        '<div class="meta">表定到站 ' + t.scheduledArrival + "／離站 " + t.scheduledDeparture +
-        (t.delayMinutes > 0 ? "，預計 " + t.estimatedArrival + " 到" : "") + " " + pill + "</div></div></div>";
+        '<div class="meta"><span class="seg">表定到站 ' + t.scheduledArrival + "／離站 " + t.scheduledDeparture + "</span>" +
+        (t.delayMinutes > 0 ? ' <span class="seg">預計 ' + t.estimatedArrival + " 到</span>" : "") + " " + pill + "</div></div></div>";
     }).join("");
   }
   updated.textContent =
