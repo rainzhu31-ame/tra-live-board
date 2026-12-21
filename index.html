@@ -49,6 +49,12 @@
   .pill.bad { background:#3d1717; color:var(--bad); }
   .pill.unknown { background:#2b3542; color:var(--muted); }
   .updated { color:var(--muted); font-size:13px; margin-top:4px; }
+  .dirbar { display:flex; gap:8px; margin:0 0 12px; }
+  .dirbar button { flex:1; background:var(--card); border:1px solid var(--line); color:var(--muted);
+                   border-radius:12px; padding:10px 0; font-size:16px; font-weight:700; cursor:pointer; }
+  .dirbar button.active { border-color:var(--accent); color:var(--accent); }
+  .dirtag { font-size:12px; font-weight:700; border-radius:6px; padding:1px 6px; vertical-align:2px;
+            background:#232d39; color:var(--muted); white-space:nowrap; }
   details { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:10px 14px; }
   summary { cursor:pointer; font-size:16px; font-weight:700; padding:4px 0; }
   .line-group { margin:12px 0; }
@@ -82,6 +88,11 @@
     <div class="board-head">
       <div class="station" id="stationName">—</div>
       <button id="pinBtn" type="button">☆ 加入最愛</button>
+    </div>
+    <div class="dirbar" role="group" aria-label="方向篩選">
+      <button type="button" data-dir="all">全部</button>
+      <button type="button" data-dir="north">⬆ 往北</button>
+      <button type="button" data-dir="south">⬇ 往南</button>
     </div>
     <div id="notice"></div>
     <div id="board"><p class="empty-fav">載入中…</p></div>
@@ -133,12 +144,47 @@ for (const [line, names] of Object.entries(LINES))
     if (!stationLine.has(name)) stationLine.set(name, line);
 const ALL_STATIONS = [...stationLine.keys()];
 
+// 方向判定：給每站一個近似緯度分數（主線依路段錨點內插，支線沿用轉乘站遞減），
+// 終點分數比本站高 = 往北，低 = 往南。東部幹線往臺北方向緯度遞增，同樣成立。
+const northScore = new Map();
+{
+  const seg = (line, latA, latB, reverse) => {
+    let names = LINES[line].split(" ");
+    if (reverse) names = [...names].reverse();
+    names.forEach((n, i) => {
+      if (!northScore.has(n))
+        northScore.set(n, latA + (latB - latA) * (names.length === 1 ? 0 : i / (names.length - 1)));
+    });
+  };
+  seg("縱貫線北段", 25.13, 24.69);        // 基隆 → 竹南
+  seg("臺中線", 24.69, 24.08);            // 竹南 → 彰化
+  seg("海岸線", 24.69, 24.08);
+  seg("縱貫線南段", 24.08, 22.63);        // 彰化 → 高雄
+  seg("屏東線", 22.63, 22.36);            // 高雄 → 枋寮
+  seg("南迴線", 22.36, 22.75);            // 枋寮 → 臺東
+  seg("臺東線", 22.75, 23.99, true);      // 臺東 → 花蓮
+  seg("北迴線", 23.99, 24.58, true);      // 花蓮 → 蘇澳新站
+  seg("宜蘭線", 24.58, 25.11, true);      // 蘇澳 → 八堵（蘇澳在蘇澳新站南邊，分數略低）
+  for (const line of ["深澳線", "平溪線", "內灣線", "六家線", "集集線", "沙崙線", "成追線"]) {
+    const names = LINES[line].split(" ");
+    const base = northScore.get(names[0]) ?? 24;
+    names.forEach((n, i) => { if (!northScore.has(n)) northScore.set(n, base - i * 0.02); });
+  }
+}
+function trainDirection(station, destination) {
+  const a = northScore.get(station), b = northScore.get(normalize(destination));
+  if (a === undefined || b === undefined || a === b) return null;
+  return b > a ? "north" : "south";
+}
+
 const $ = (id) => document.getElementById(id);
 const store = {
   get favorites() { try { return JSON.parse(localStorage.getItem("tra-favorites") || "[]"); } catch { return []; } },
   set favorites(v) { localStorage.setItem("tra-favorites", JSON.stringify(v)); },
   get last() { return localStorage.getItem("tra-last-station") || ""; },
   set last(v) { localStorage.setItem("tra-last-station", v); },
+  get direction() { return localStorage.getItem("tra-direction") || "all"; },
+  set direction(v) { localStorage.setItem("tra-direction", v); },
 };
 
 let currentStation = "";
@@ -207,10 +253,18 @@ function renderBoard() {
   const board = $("board"), notice = $("notice"), updated = $("updated");
   if (!lastPayload) return;
   notice.innerHTML = lastPayload.notice ? '<div class="notice">' + lastPayload.notice + "</div>" : "";
-  if (!lastPayload.trains.length) {
-    board.innerHTML = '<p class="empty-fav">目前沒有可顯示的班次。</p>';
+  const dir = store.direction;
+  const trains = lastPayload.trains.filter((t) => {
+    if (dir === "all") return true;
+    const d = trainDirection(currentStation, t.destination);
+    return d === null || d === dir;
+  });
+  if (!trains.length) {
+    board.innerHTML = '<p class="empty-fav">' + (lastPayload.trains.length
+      ? "目前沒有" + (dir === "north" ? "往北" : "往南") + "的班次，切回「全部」看所有班次。"
+      : "目前沒有可顯示的班次。") + "</p>";
   } else {
-    board.innerHTML = lastPayload.trains.map((t) => {
+    board.innerHTML = trains.map((t) => {
       const eta = etaText(t.estimatedArrival);
       const pill = t.delayMinutes === null
         ? '<span class="pill unknown">誤點未知</span>'
@@ -218,7 +272,9 @@ function renderBoard() {
           ? '<span class="pill bad">誤點 ' + t.delayMinutes + ' 分</span>'
           : '<span class="pill good">準點</span>';
       return '<div class="train"><div class="eta"><div class="big">' + eta.big + '</div><div class="small">' + eta.small + "</div></div>" +
-        '<div class="info"><div class="title">' + t.trainNo + " 次 " + t.type + " → " + t.destination + "</div>" +
+        '<div class="info"><div class="title">' + t.trainNo + " 次 " + t.type + " → " + t.destination + " " +
+        (trainDirection(currentStation, t.destination) === "north" ? '<span class="dirtag">⬆ 往北</span>'
+         : trainDirection(currentStation, t.destination) === "south" ? '<span class="dirtag">⬇ 往南</span>' : "") + "</div>" +
         '<div class="meta"><span class="seg">表定到站 ' + t.scheduledArrival + "／離站 " + t.scheduledDeparture + "</span>" +
         (t.delayMinutes > 0 ? ' <span class="seg">預計 ' + t.estimatedArrival + " 到</span>" : "") + " " + pill + "</div></div></div>";
     }).join("");
@@ -252,6 +308,16 @@ function selectStation(name) {
   clearInterval(refreshTimer);
   refreshTimer = setInterval(fetchBoard, 30_000);
 }
+
+// 方向篩選按鈕（選擇會記住，下次打開沿用）
+function renderDirBar() {
+  document.querySelectorAll(".dirbar button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.dir === store.direction));
+}
+document.querySelectorAll(".dirbar button").forEach((b) => {
+  b.onclick = () => { store.direction = b.dataset.dir; renderDirBar(); renderBoard(); };
+});
+renderDirBar();
 
 // 搜尋自動完成（站名或路線名都可以）
 $("search").addEventListener("input", (e) => {
